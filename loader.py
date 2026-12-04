@@ -3,7 +3,7 @@
 """Lanceur générique : récupère le programme sur le serveur privé, l'exécute pour N saisons, renvoie les données,
 puis passe la main à l'exécution suivante SANS trou (elle est lancée à l'avance et attend le verrou du serveur).
 Ce dépôt est public : aucune logique métier ici, et rien du programme n'est affiché dans les journaux GitHub."""
-import io, os, sys, time, signal, zipfile, subprocess, threading, shutil
+import io, os, re, sys, time, signal, zipfile, subprocess, threading, shutil
 from pathlib import Path
 
 import requests
@@ -14,7 +14,7 @@ TOKEN = os.environ.get('WISP_TOKEN', '')
 CLE = os.environ.get('WISP_KEY', '')
 SAISONS_PAR_RUN = os.environ.get('SAISONS_PAR_RUN', '4')              # 4 x 1h20 = 5h20 < 6 h
 DUREE_TOTALE_MIN = float(os.environ.get('DUREE_TOTALE_MIN', 345))     # depuis le début du lanceur, attente du verrou comprise (job max 360)
-LANCER_SUIVANT_MIN = float(os.environ.get('LANCER_SUIVANT_MIN', 300)) # le run suivant est lancé à l'avance, prépare son navigateur et attend
+LANCER_SUIVANT_MIN = float(os.environ.get('LANCER_SUIVANT_MIN', 310)) # secours horaire ; normalement lancé à J30 de la dernière saison du run (voir lire())
 ATTENTE_VERROU_MIN = float(os.environ.get('ATTENTE_VERROU_MIN', 25))
 EVENT = os.environ.get('GITHUB_EVENT_NAME', '')
 RUN_ID = os.environ.get('GITHUB_RUN_ID', str(int(time.time())))
@@ -54,20 +54,18 @@ def appel(methode, chemin, data=None, essais=4, tolere_404=False):
 def prendre_verrou(attendre: bool) -> bool:
     """Une seule exécution active à la fois. Le run lancé à l'avance attend ici la fin (sauvegarde comprise) du précédent."""
     fin = time.time() + (ATTENTE_VERROU_MIN * 60 if attendre else 0)
-    derniere = None
+    annonce = False
     while True:
         try:
             r = S.post(f'{URL}/verrou?run={RUN_ID}', timeout=30)
             if r.status_code == 200:
                 return True
-            raison = f'HTTP {r.status_code}'
-        except requests.RequestException as e:
-            raison = type(e).__name__
-        if raison != derniere:
-            sortie(f'verrou : {raison}')
-            derniere = raison
+        except requests.RequestException:
+            pass
         if time.time() >= fin:
             return False
+        if not annonce:
+            sortie('En attente de la fin de l\'exécution précédente.'); annonce = True
         time.sleep(2)
 
 
@@ -108,6 +106,8 @@ def zipper(dossier: Path) -> bytes:
 
 # ── journal envoyé au serveur (rien n'est écrit dans le journal GitHub) + battement du verrou ──
 tampon, verrou, fini = [], threading.Lock(), threading.Event()
+etat = {'archives': 0, 'relever': False}     # avancement lu dans la sortie du bot (rien n'est affiché)
+a_envoyer = threading.Event()
 
 
 def envoyer_journal():
@@ -120,6 +120,9 @@ def envoyer_journal():
 def boucle_journal():
     while not fini.wait(30):
         envoyer_journal()
+        if a_envoyer.is_set():              # une saison vient d'être archivée : on met les données à l'abri sans attendre la fin du run
+            a_envoyer.clear()
+            appel('PUT', '/donnees', F.encrypt(zipper(DATA_DIR)), essais=2)
         try:
             S.post(f'{URL}/verrou/battement?run={RUN_ID}', timeout=20)
         except requests.RequestException:
@@ -154,7 +157,8 @@ def executer():
     if d:
         extraire(F.decrypt(d), DATA_DIR)
 
-    env = dict(os.environ, DATA_ROOT=str(DATA_DIR), UNE_SAISON='1', MAX_SAISONS=SAISONS_PAR_RUN, PYTHONUNBUFFERED='1',PLAYWRIGHT_BROWSERS_PATH=str(Path.home() / '.cache' / 'ms-playwright'))
+    env = dict(os.environ, DATA_ROOT=str(DATA_DIR), UNE_SAISON='1', MAX_SAISONS=SAISONS_PAR_RUN, PYTHONUNBUFFERED='1',
+               PLAYWRIGHT_BROWSERS_PATH=str(Path.home() / '.cache' / 'ms-playwright'))
     for k in ('WISP_URL', 'WISP_TOKEN', 'WISP_KEY', 'GH_TOKEN', 'GITHUB_TOKEN'):
         env.pop(k, None)
     t0 = time.time()
@@ -165,6 +169,12 @@ def executer():
         for ligne in p.stdout:
             with verrou:
                 tampon.append(ligne)
+            if 'Archive fin de saison' in ligne:
+                etat['archives'] += 1
+                a_envoyer.set()
+            m = re.search(r'Round J(\d+) réglé', ligne)
+            if m and int(m.group(1)) >= 30 and etat['archives'] >= int(SAISONS_PAR_RUN) - 1:
+                etat['relever'] = True       # dernière saison du run bientôt finie : on prépare le run suivant
     threading.Thread(target=lire, daemon=True).start()
     threading.Thread(target=boucle_journal, daemon=True).start()
     sortie('Exécution en cours.')
@@ -176,7 +186,7 @@ def executer():
         if time.time() > prochain_battement:
             sortie(f'… actif depuis {int((time.time() - t0) / 60)} min')
             prochain_battement += 900
-        if not suivant_lance and time.time() - t0 > LANCER_SUIVANT_MIN * 60:
+        if not suivant_lance and (etat['relever'] or time.time() - t0 > LANCER_SUIVANT_MIN * 60):
             suivant_lance = lancer_suivant()
         if time.time() > limite:
             sortie('Durée maximale atteinte : arrêt propre.')
