@@ -54,18 +54,20 @@ def appel(methode, chemin, data=None, essais=4, tolere_404=False):
 def prendre_verrou(attendre: bool) -> bool:
     """Une seule exécution active à la fois. Le run lancé à l'avance attend ici la fin (sauvegarde comprise) du précédent."""
     fin = time.time() + (ATTENTE_VERROU_MIN * 60 if attendre else 0)
-    annonce = False
+    derniere = None
     while True:
         try:
             r = S.post(f'{URL}/verrou?run={RUN_ID}', timeout=30)
             if r.status_code == 200:
                 return True
-        except requests.RequestException:
-            pass
+            raison = f'HTTP {r.status_code}'
+        except requests.RequestException as e:
+            raison = type(e).__name__
+        if raison != derniere:
+            sortie(f'verrou : {raison}')
+            derniere = raison
         if time.time() >= fin:
             return False
-        if not annonce:
-            sortie('En attente de la fin de l\'exécution précédente.'); annonce = True
         time.sleep(2)
 
 
