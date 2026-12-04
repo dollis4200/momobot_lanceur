@@ -154,7 +154,7 @@ def executer():
     if d:
         extraire(F.decrypt(d), DATA_DIR)
 
-    env = dict(os.environ, DATA_ROOT=str(DATA_DIR), UNE_SAISON='1', MAX_SAISONS=SAISONS_PAR_RUN, PYTHONUNBUFFERED='1')
+    env = dict(os.environ, DATA_ROOT=str(DATA_DIR), UNE_SAISON='1', MAX_SAISONS=SAISONS_PAR_RUN, PYTHONUNBUFFERED='1',PLAYWRIGHT_BROWSERS_PATH=str(Path.home() / '.cache' / 'ms-playwright'))
     for k in ('WISP_URL', 'WISP_TOKEN', 'WISP_KEY', 'GH_TOKEN', 'GITHUB_TOKEN'):
         env.pop(k, None)
     t0 = time.time()
