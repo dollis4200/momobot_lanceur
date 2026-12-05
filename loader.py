@@ -55,19 +55,22 @@ def prendre_verrou(attendre: bool) -> str:
     """Une seule exécution active à la fois. Le run lancé à l'avance attend ici la fin (sauvegarde comprise) du précédent.
     Rend 'ok', 'occupe' (une autre exécution est active), 'injoignable' (serveur arrêté / mauvaise adresse) ou 'refuse' (clé refusée)."""
     fin = time.time() + (ATTENTE_VERROU_MIN * 60 if attendre else 0)
-    annonce, cause = False, 'injoignable'
+    annonce, cause, detail = False, 'injoignable', ''
     while True:
         try:
             r = S.post(f'{URL}/verrou?run={RUN_ID}', timeout=30)
             if r.status_code == 200:
                 return 'ok'
             cause = 'occupe' if r.status_code == 409 else 'refuse' if r.status_code == 404 else 'injoignable'
-        except requests.RequestException:
-            cause = 'injoignable'
+            detail = f'HTTP {r.status_code}'
+        except requests.RequestException as e:
+            cause, detail = 'injoignable', type(e).__name__
         if time.time() >= fin:
             return cause
         if not annonce:
-            sortie('En attente de la fin de l\'exécution précédente.' if cause == 'occupe' else 'Serveur indisponible, nouvel essai…')
+            sortie('En attente de la fin de l\'exécution précédente.' if cause == 'occupe' else
+                   f'Clé refusée par le serveur ({detail}) : WISP_TOKEN de GitHub différent de celui de Wispbyte ? Nouvel essai…' if cause == 'refuse' else
+                   f'Serveur injoignable ({detail}) : WISP_URL (IP:port) incorrecte ou serveur arrêté ? Nouvel essai…')
             annonce = True
         time.sleep(2)
 
