@@ -99,7 +99,7 @@ def zipper(dossier: Path) -> bytes:
     t = io.BytesIO()
     with zipfile.ZipFile(t, 'w', zipfile.ZIP_DEFLATED) as z:
         for p in sorted(dossier.rglob('*')):
-            if p.is_file() and p.suffix != '.tmp' and '__pycache__' not in p.parts:
+            if p.is_file() and p.suffix != '.tmp' and '__pycache__' not in p.parts and 'captures' not in p.relative_to(dossier).parts:
                 z.write(p, p.relative_to(dossier).as_posix())
     return t.getvalue()
 
@@ -117,9 +117,24 @@ def envoyer_journal():
         appel('POST', f'/journal?run={RUN_ID}', F.encrypt(morceau.encode('utf-8', 'replace')), essais=2)
 
 
+envoyees = set()
+
+
+def envoyer_captures():
+    """Les captures d'ecran du bot partent vers le serveur des qu'elles apparaissent (rien n'est affiche ici)."""
+    try:
+        for f in sorted((DATA_DIR / 'captures').glob('*.png')):
+            if f.name not in envoyees:
+                if appel('PUT', f'/capture?nom={f.name}', F.encrypt(f.read_bytes()), essais=2) is not None:
+                    envoyees.add(f.name)
+    except OSError:
+        pass
+
+
 def boucle_journal():
     while not fini.wait(30):
         envoyer_journal()
+        envoyer_captures()
         if a_envoyer.is_set():              # une saison vient d'être archivée : on met les données à l'abri sans attendre la fin du run
             a_envoyer.clear()
             appel('PUT', '/donnees', F.encrypt(zipper(DATA_DIR)), essais=2)
@@ -198,6 +213,7 @@ def executer():
     code = p.returncode
     time.sleep(1)
     envoyer_journal()
+    envoyer_captures()
     # saison sauvegardée par le bot : on renvoie les archives AVANT de libérer le verrou (le suivant les télécharge)
     if appel('PUT', '/donnees', F.encrypt(zipper(DATA_DIR))) is None:
         sortie('Données non renvoyées au serveur.')
